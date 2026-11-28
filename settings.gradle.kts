@@ -1,0 +1,1 @@
+rootProject.name = "interview_project_template_java_gradle"
