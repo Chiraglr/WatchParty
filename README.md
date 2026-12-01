@@ -11,7 +11,7 @@ Requires JDK 17+.
 ```
 
 ## What's implemented
-- [ ] Create a party and get an invite link
+- [x] Create a party and get an invite link
 - [ ] Join / leave, including multiple devices per user up to a limit
 - [ ] Host handoff when the host leaves; party ends when empty
 - [ ] Synchronized playback (anchor model): late join, host play/pause/seek, live rules
