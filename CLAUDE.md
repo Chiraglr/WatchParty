@@ -20,6 +20,11 @@ Time is short: correctness and clarity beat features.
 7. Keep `README.md` current: tick off features in "What's implemented" as each slice lands, and
    fill in the service name, summary and known limitations.
 
+8. **Review before commit.** After each slice passes `./gradlew test`, show me a short summary of the diff
+   and wait for my OK. Then commit.
+9. **Meaningful commits.** One commit per slice, imperative message saying what and why
+   (e.g. "Add device-limited join with per-party atomic update"). Never commit failing tests.
+
 ## Code conventions
 - Layout (packages under `src/main/java`):
   `model/` (records / immutable domain types), `service/` (services), `store/` (in-memory repositories),
