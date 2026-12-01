@@ -1,6 +1,7 @@
-# <Service Name>
+# WatchParty
 
-One-line summary of what this service does.
+In-memory service for synchronized group viewing. Users create a party for a VOD or live title, share an invite link,
+and everyone watches at the same playback position while chatting and reacting in real time.
 
 ## Run
 Requires JDK 17+.
@@ -10,27 +11,34 @@ Requires JDK 17+.
 ```
 
 ## What's implemented
-- [ ] Feature 1
-- [ ] Feature 2
+- [ ] Create a party and get an invite link
+- [ ] Join / leave, including multiple devices per user up to a limit
+- [ ] Host handoff when the host leaves; party ends when empty
+- [ ] Synchronized playback (anchor model): late join, host play/pause/seek, live rules
+- [ ] Heartbeat drift correction
+- [ ] Chat and emoji with a consistent order for everyone
+- [ ] Metrics counters
 - [ ] Thread-safe under concurrent access (see concurrency tests)
 
 ## Project layout
 ```
 src/main/java/
   model/          immutable domain types (records)
-  service/        services
-  store/          in-memory repositories
+  service/        WatchPartyService, PlaybackSyncService, PartyChatService
+  store/          in-memory repositories (content, parties, messages)
   exception/      domain exceptions
-  observability/  metrics / logging hooks
+  observability/  metrics counters
   Main.java       demo driver
 src/test/java/
   testutil/       ConcurrencyTestUtil (contention tests), MutableClock (time control)
 ```
 
 ## Design
-See [DESIGN.md](DESIGN.md) for requirements, assumptions, the concurrency model, and how this scales
-beyond a single process.
+See [DESIGN.md](DESIGN.md) for requirements, assumptions, the playback sync model, the concurrency model, and how this
+scales beyond a single process.
 
 ## Known limitations / next steps
-- In-memory only; no persistence.
-- 
+- In-memory only; no persistence. State is lost on restart.
+- No HTTP/WebSocket layer: clients pull messages and send heartbeats by calling services directly.
+- Single process: cross-node fan-out, Redis and Cassandra are described in DESIGN.md, not implemented.
+- Chat keeps only the last N messages per party in memory.
