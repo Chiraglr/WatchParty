@@ -30,6 +30,10 @@ Requires JDK 17+.
 
 No global lock: different parties never contend, and heartbeats and chat never wait on membership or playback writes.
 
+`HighConcurrencyTest` stress-tests every API with 50 threads: joins/leaves/churn, playback command races (including a
+transition-chain check under a moving clock), heartbeats during changing commands, chat ordering, a random mixed
+workload across parties, and isolation between parties.
+
 ## Project layout
 ```
 src/main/java/
@@ -42,6 +46,7 @@ src/main/java/
 src/test/java/
   model/          PlaybackStateTest (pure anchor math)
   service/        one test class per service (happy path, validation, edge cases, concurrency)
+                  HighConcurrencyTest (50-thread stress tests across all APIs)
   store/          InMemoryPartyStoreTest
   testutil/       ConcurrencyTestUtil (contention tests), MutableClock (time control)
 ```
