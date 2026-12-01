@@ -13,4 +13,12 @@ public record WatchParty(String partyId, String inviteCode, String contentId, St
         Objects.requireNonNull(createdAt, "createdAt");
         Objects.requireNonNull(status, "status");
     }
+
+    public WatchParty withHost(String newHostUserId) {
+        return new WatchParty(partyId, inviteCode, contentId, newHostUserId, createdAt, status);
+    }
+
+    public WatchParty withStatus(PartyStatus newStatus) {
+        return new WatchParty(partyId, inviteCode, contentId, hostUserId, createdAt, newStatus);
+    }
 }

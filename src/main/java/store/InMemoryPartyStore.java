@@ -1,14 +1,16 @@
 package store;
 
+import exception.PartyNotFoundException;
 import model.PartySnapshot;
 
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.UnaryOperator;
 
 /**
- * One immutable {@link PartySnapshot} per party, replaced atomically. All writes to a party will go through
- * {@code compute} on its entry, which acts as a per-party lock (no global lock).
+ * One immutable {@link PartySnapshot} per party, replaced atomically. All writes to a party go through
+ * {@code compute} on its entry, which acts as a per-party lock (no global lock). Reads are lock-free.
  */
 public class InMemoryPartyStore implements PartyStore {
     private final ConcurrentHashMap<String, PartySnapshot> parties = new ConcurrentHashMap<>();
@@ -37,5 +39,16 @@ public class InMemoryPartyStore implements PartyStore {
     @Override
     public Optional<String> partyIdForInviteCode(String inviteCode) {
         return Optional.ofNullable(partyIdByInviteCode.get(inviteCode));
+    }
+
+    @Override
+    public PartySnapshot update(String partyId, UnaryOperator<PartySnapshot> change) {
+        Objects.requireNonNull(change, "change");
+        PartySnapshot updated = parties.computeIfPresent(partyId, (id, current) ->
+                Objects.requireNonNull(change.apply(current), "change returned null"));
+        if (updated == null) {
+            throw new PartyNotFoundException(partyId);
+        }
+        return updated;
     }
 }
