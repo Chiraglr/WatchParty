@@ -48,6 +48,17 @@ position(now) = PLAYING ? positionAtAnchorMs + (now - anchorTime)   // clamped t
 - **Why:** no background threads, no clock drift on the server, O(1) state per party, trivially testable with `MutableClock`.
   In production the anchor is tiny and lives in Redis. Clients receive it on change via push and compute the position locally.
 
+## External interfaces (in-memory now, real backend later)
+| Interface | Production backend | Holds |
+|---|---|---|
+| `PartyStore` | Postgres | parties, participants |
+| `PlaybackStateStore` | Redis | playback anchor + version per party |
+| `MessageStore` | Cassandra | chat/emoji, ordered per party |
+| `ContentCatalog` | Content service | VOD/live metadata |
+| `PartyEventPublisher` | WebSocket gateway + Redis pub/sub | pushes playback/join/chat events to devices |
+| `WatchPartyMetrics` | Metrics pipeline | counters |
+| `Clock` | System time | time (controllable in tests) |
+
 ## Core entities (code)
 | Type | Kind | Fields |
 |---|---|---|
@@ -77,7 +88,7 @@ position(now) = PLAYING ? positionAtAnchorMs + (now - anchorTime)   // clamped t
 |---|---|---|
 | Many devices of one user join at once | All membership changes for a party run inside one `ConcurrentHashMap.compute` on that party's entry (a per-party lock, no global lock) | Exactly `maxDevicesPerUser` succeed |
 | Join vs. last leave / party ending | Same per-party `compute`; an ended party rejects joins | Never a participant in an ENDED party |
-| Two playback commands at once | Compare-and-set on `version` inside the per-party `compute` | Exactly one command per version wins; version increases by 1 per success |
+| Two playback commands at once | Compare-and-set on `version` via `compute` on the party's entry in `PlaybackStateStore` | Exactly one command per version wins; version increases by 1 per success |
 | Concurrent chat/emoji | Separate store: per-party `AtomicLong` sequence + bounded deque, **not** behind the membership lock | Sequences unique and gapless; nothing lost (within the cap) |
 | Metrics | `LongAdder` counters | Counts match operations performed |
 
@@ -90,7 +101,8 @@ src/main/java/
   model/        Content, ContentType, WatchParty, PartyStatus, Participant, PlaybackState,
                 PlaybackStatus, PlaybackCommand, PartyMessage, MessageType, SyncAdvice, SyncAction
   store/        ContentCatalog + InMemoryContentCatalog
-                PartyStore + InMemoryPartyStore          (party, participants, playback per party)
+                PartyStore + InMemoryPartyStore          (party, participants)
+                PlaybackStateStore + InMemoryPlaybackStateStore (anchor + version per party)
                 MessageStore + InMemoryMessageStore      (per-party sequence + bounded buffer)
   service/      WatchPartyService + DefaultWatchPartyService
                 PlaybackSyncService + DefaultPlaybackSyncService
@@ -99,6 +111,7 @@ src/main/java/
   exception/    WatchPartyException (base), PartyNotFoundException, PartyEndedException,
                 NotAParticipantException, NotHostException, DeviceLimitExceededException,
                 StalePlaybackVersionException, UnsupportedPlaybackCommandException
+  service/      PartyEventPublisher + InMemoryPartyEventPublisher (records events; tests assert on them)
   observability/ WatchPartyMetrics + InMemoryWatchPartyMetrics (LongAdder counters)
 src/test/java/
   service/      WatchPartyServiceTest, PlaybackSyncServiceTest, PartyChatServiceTest
