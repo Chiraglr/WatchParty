@@ -5,6 +5,7 @@ import exception.DeviceLimitExceededException;
 import exception.NotAParticipantException;
 import exception.PartyEndedException;
 import exception.PartyNotFoundException;
+import exception.WatchPartyException;
 import model.Content;
 import model.ContentType;
 import model.CreatedParty;
@@ -14,6 +15,7 @@ import model.PartySnapshot;
 import model.PartyStatus;
 import model.PlaybackState;
 import model.WatchParty;
+import observability.WatchPartyMetrics;
 import store.ContentCatalog;
 import store.PartyStore;
 import store.PlaybackStateStore;
@@ -29,14 +31,16 @@ public class DefaultWatchPartyService implements WatchPartyService {
     private final PartyStore partyStore;
     private final PlaybackStateStore playbackStore;
     private final WatchPartyConfig config;
+    private final WatchPartyMetrics metrics;
     private final Clock clock;
 
     public DefaultWatchPartyService(ContentCatalog catalog, PartyStore partyStore, PlaybackStateStore playbackStore,
-                                    WatchPartyConfig config, Clock clock) {
+                                    WatchPartyConfig config, WatchPartyMetrics metrics, Clock clock) {
         this.catalog = Objects.requireNonNull(catalog, "catalog");
         this.partyStore = Objects.requireNonNull(partyStore, "partyStore");
         this.playbackStore = Objects.requireNonNull(playbackStore, "playbackStore");
         this.config = Objects.requireNonNull(config, "config");
+        this.metrics = Objects.requireNonNull(metrics, "metrics");
         this.clock = Objects.requireNonNull(clock, "clock");
     }
 
@@ -56,6 +60,7 @@ public class DefaultWatchPartyService implements WatchPartyService {
             // Invite code is independent of the party id, so the shared link never exposes internal ids.
             party = new WatchParty(partyId, newInviteCode(), contentId, userId, clock.instant(), PartyStatus.ONGOING);
         } while (!partyStore.create(new PartySnapshot(party, List.of())));
+        metrics.recordPartyCreated();
 
         return new CreatedParty(party, config.linkBaseUrl() + "/join/" + party.inviteCode());
     }
@@ -73,10 +78,24 @@ public class DefaultWatchPartyService implements WatchPartyService {
         Validation.requireNonBlank(inviteCode, "inviteCode");
         Validation.requireNonBlank(userId, "userId");
         Validation.requireNonBlank(deviceId, "deviceId");
+        try {
+            JoinResult result = doJoin(inviteCode, userId, deviceId);
+            metrics.recordJoinAccepted();
+            return result;
+        } catch (WatchPartyException e) {
+            metrics.recordJoinRejected();
+            throw e;
+        }
+    }
+
+    private JoinResult doJoin(String inviteCode, String userId, String deviceId) {
         String partyId = partyStore.partyIdForInviteCode(inviteCode)
                 .orElseThrow(() -> new PartyNotFoundException(inviteCode));
 
         // All checks and the write happen inside one atomic per-party update: no check-then-act race.
+        // computeIfPresent runs the function exactly once, so the flag tells us whether a device was added;
+        // metrics are recorded after the update, outside the per-party lock.
+        boolean[] added = {false};
         WatchParty party = partyStore.update(partyId, current -> {
             if (current.party().status() == PartyStatus.ENDED) {
                 throw new PartyEndedException(partyId);
@@ -91,8 +110,12 @@ public class DefaultWatchPartyService implements WatchPartyService {
             }
             List<Participant> updated = new ArrayList<>(participants);
             updated.add(new Participant(userId, deviceId, clock.instant()));
+            added[0] = true;
             return new PartySnapshot(current.party(), updated);
         }).party();
+        if (added[0]) {
+            metrics.recordParticipantAdded();
+        }
 
         // Late joiners start at the party's current position.
         PlaybackState playback = playbackStore.find(partyId).orElseThrow(() -> new PartyNotFoundException(partyId));
@@ -105,7 +128,7 @@ public class DefaultWatchPartyService implements WatchPartyService {
         Validation.requireNonBlank(userId, "userId");
         Validation.requireNonBlank(deviceId, "deviceId");
 
-        return partyStore.update(partyId, current -> {
+        WatchParty left = partyStore.update(partyId, current -> {
             int index = indexOf(current.participants(), userId, deviceId);
             if (index < 0) {
                 throw new NotAParticipantException(partyId, userId, deviceId);
@@ -123,6 +146,8 @@ public class DefaultWatchPartyService implements WatchPartyService {
             }
             return new PartySnapshot(party, remaining);
         }).party();
+        metrics.recordParticipantRemoved();
+        return left;
     }
 
     @Override

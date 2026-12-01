@@ -15,9 +15,9 @@ Requires JDK 17+.
 - [x] Join / leave, including multiple devices per user up to a limit
 - [x] Host handoff when the host leaves; party ends when empty
 - [x] Synchronized playback (anchor model): late join, host play/pause/seek, live rules
-- [ ] Heartbeat drift correction
+- [x] Heartbeat drift correction
 - [ ] Chat and emoji with a consistent order for everyone
-- [ ] Metrics counters
+- [x] Metrics counters
 - [ ] Thread-safe under concurrent access (see concurrency tests)
 
 ## Project layout

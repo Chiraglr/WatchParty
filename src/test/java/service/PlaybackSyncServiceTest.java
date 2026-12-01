@@ -1,5 +1,6 @@
 package service;
 
+import exception.NotAParticipantException;
 import exception.NotHostException;
 import exception.PartyEndedException;
 import exception.PartyNotFoundException;
@@ -9,7 +10,10 @@ import model.Content;
 import model.JoinResult;
 import model.PlaybackState;
 import model.PlaybackStatus;
+import model.SyncAction;
+import model.SyncAdvice;
 import model.WatchParty;
+import observability.InMemoryWatchPartyMetrics;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import store.InMemoryContentCatalog;
@@ -38,19 +42,22 @@ class PlaybackSyncServiceTest {
     private static final long MOVIE_MS = Duration.ofHours(2).toMillis();
 
     private MutableClock clock;
+    private InMemoryWatchPartyMetrics metrics;
     private WatchPartyService parties;
     private PlaybackSyncService playback;
 
     @BeforeEach
     void setUp() {
         clock = new MutableClock();
+        metrics = new InMemoryWatchPartyMetrics();
+        WatchPartyConfig config = WatchPartyConfig.defaults();
         InMemoryContentCatalog catalog = new InMemoryContentCatalog();
         catalog.add(Content.vod(MOVIE, "A Movie", MOVIE_MS));
         catalog.add(Content.live(MATCH, "Final", clock.instant().minus(Duration.ofMinutes(30))));
         InMemoryPartyStore partyStore = new InMemoryPartyStore();
         InMemoryPlaybackStateStore playbackStore = new InMemoryPlaybackStateStore();
-        parties = new DefaultWatchPartyService(catalog, partyStore, playbackStore, WatchPartyConfig.defaults(), clock);
-        playback = new DefaultPlaybackSyncService(partyStore, playbackStore, catalog, clock);
+        parties = new DefaultWatchPartyService(catalog, partyStore, playbackStore, config, metrics, clock);
+        playback = new DefaultPlaybackSyncService(partyStore, playbackStore, catalog, config, metrics, clock);
     }
 
     private WatchParty vodParty() {
@@ -240,5 +247,86 @@ class PlaybackSyncServiceTest {
         assertThat(byVersion.values()).allSatisfy(states -> assertThat(states).hasSize(1));
         assertThat(byVersion.keySet())
                 .containsExactlyInAnyOrderElementsOf(LongStream.rangeClosed(1, finalVersion).boxed().toList());
+    }
+
+    // ---- heartbeat drift correction ----
+
+    private static final long THRESHOLD = WatchPartyConfig.defaults().driftThresholdMs();
+
+    private WatchParty playingParty() {
+        WatchParty party = vodParty();
+        playback.control(party.partyId(), "host", PLAY, null, 0);
+        clock.advance(Duration.ofSeconds(60));
+        return party;
+    }
+
+    @Test
+    void heartbeatWithinThresholdIsInSync() {
+        WatchParty party = playingParty();
+
+        SyncAdvice advice = playback.heartbeat(party.partyId(), "host", "tv", 60_000 + THRESHOLD);
+
+        assertThat(advice.action()).isEqualTo(SyncAction.IN_SYNC);
+        assertThat(advice.expectedPositionMs()).isEqualTo(60_000);
+        assertThat(advice.driftMs()).isEqualTo(THRESHOLD);
+        assertThat(advice.version()).isEqualTo(1);
+    }
+
+    @Test
+    void heartbeatBehindOrAheadBeyondThresholdIsToldToSeek() {
+        WatchParty party = playingParty();
+
+        SyncAdvice behind = playback.heartbeat(party.partyId(), "host", "tv", 60_000 - THRESHOLD - 1);
+        SyncAdvice ahead = playback.heartbeat(party.partyId(), "host", "tv", 60_000 + THRESHOLD + 1);
+
+        assertThat(behind.action()).isEqualTo(SyncAction.SEEK);
+        assertThat(behind.driftMs()).isEqualTo(-THRESHOLD - 1);
+        assertThat(behind.expectedPositionMs()).isEqualTo(60_000);
+        assertThat(ahead.action()).isEqualTo(SyncAction.SEEK);
+        assertThat(ahead.driftMs()).isEqualTo(THRESHOLD + 1);
+    }
+
+    @Test
+    void heartbeatOnPausedPartyComparesWithFrozenPosition() {
+        WatchParty party = playingParty();
+        PlaybackState paused = playback.control(party.partyId(), "host", PAUSE, null, 1);
+        clock.advance(Duration.ofMinutes(5));
+
+        SyncAdvice advice = playback.heartbeat(party.partyId(), "host", "tv", 60_000 + 30_000);
+
+        assertThat(advice.expectedPositionMs()).isEqualTo(60_000);
+        assertThat(advice.action()).isEqualTo(SyncAction.SEEK);
+        assertThat(advice.version()).isEqualTo(paused.version());
+    }
+
+    @Test
+    void heartbeatRejectsNonParticipantEndedPartyAndBadInput() {
+        WatchParty party = playingParty();
+
+        assertThatThrownBy(() -> playback.heartbeat(party.partyId(), "host", "phone", 0))
+                .isInstanceOf(NotAParticipantException.class);
+        assertThatThrownBy(() -> playback.heartbeat(party.partyId(), "host", "tv", -1))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> playback.heartbeat("no-such-party", "host", "tv", 0))
+                .isInstanceOf(PartyNotFoundException.class);
+
+        parties.leave(party.partyId(), "host", "tv");
+        assertThatThrownBy(() -> playback.heartbeat(party.partyId(), "host", "tv", 0))
+                .isInstanceOf(PartyEndedException.class);
+        assertThat(metrics.heartbeats()).isZero();
+    }
+
+    @Test
+    void heartbeatMetricsCountEveryHeartbeatAndCorrectionUnderConcurrency() throws Exception {
+        WatchParty party = playingParty();
+        int threads = 50;
+
+        // Even threads are in sync, odd threads are 10s behind.
+        List<SyncAdvice> advice = ConcurrencyTestUtil.runConcurrently(threads, i ->
+                playback.heartbeat(party.partyId(), "host", "tv", i % 2 == 0 ? 60_000 : 50_000));
+
+        assertThat(advice).filteredOn(a -> a.action() == SyncAction.SEEK).hasSize(threads / 2);
+        assertThat(metrics.heartbeats()).isEqualTo(threads);
+        assertThat(metrics.driftCorrections()).isEqualTo(threads / 2);
     }
 }

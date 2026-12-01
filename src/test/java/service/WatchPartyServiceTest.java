@@ -10,6 +10,7 @@ import model.CreatedParty;
 import model.Participant;
 import model.PartyStatus;
 import model.WatchParty;
+import observability.InMemoryWatchPartyMetrics;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import store.InMemoryContentCatalog;
@@ -28,15 +29,17 @@ class WatchPartyServiceTest {
     private static final String MOVIE = "movie-1";
 
     private MutableClock clock;
+    private InMemoryWatchPartyMetrics metrics;
     private WatchPartyService service;
 
     @BeforeEach
     void setUp() {
         clock = new MutableClock();
+        metrics = new InMemoryWatchPartyMetrics();
         InMemoryContentCatalog catalog = new InMemoryContentCatalog();
         catalog.add(Content.vod(MOVIE, "A Movie", 7_200_000));
         service = new DefaultWatchPartyService(catalog, new InMemoryPartyStore(), new InMemoryPlaybackStateStore(),
-                WatchPartyConfig.defaults(), clock);
+                WatchPartyConfig.defaults(), metrics, clock);
     }
 
     @Test
@@ -237,5 +240,43 @@ class WatchPartyServiceTest {
                 assertThat(participants).extracting(Participant::userId).contains(finalParty.hostUserId());
             }
         }
+    }
+
+    // ---- metrics ----
+
+    @Test
+    void countsPartiesJoinsAndActiveParticipants() {
+        WatchParty party = service.create("alice", MOVIE).party();
+        service.join(party.inviteCode(), "alice", "tv");
+        service.join(party.inviteCode(), "alice", "tv"); // re-join: accepted but not a new participant
+        service.join(party.inviteCode(), "bob", "phone");
+        assertThatThrownBy(() -> service.join("bogus", "bob", "phone")).isInstanceOf(PartyNotFoundException.class);
+        service.leave(party.partyId(), "bob", "phone");
+
+        assertThat(metrics.partiesCreated()).isEqualTo(1);
+        assertThat(metrics.joinsAccepted()).isEqualTo(3);
+        assertThat(metrics.joinsRejected()).isEqualTo(1);
+        assertThat(metrics.activeParticipants()).isEqualTo(1);
+    }
+
+    @Test
+    void joinMetricsMatchOutcomesUnderConcurrency() throws Exception {
+        WatchParty party = service.create("alice", MOVIE).party();
+        int attempts = 40; // 8 users x 5 devices each, limit 3 per user
+
+        List<Boolean> accepted = ConcurrencyTestUtil.runConcurrently(attempts, i -> {
+            try {
+                service.join(party.inviteCode(), "user-" + (i % 8), "device-" + i);
+                return true;
+            } catch (DeviceLimitExceededException e) {
+                return false;
+            }
+        });
+
+        long ok = accepted.stream().filter(a -> a).count();
+        assertThat(ok).isEqualTo(8 * 3);
+        assertThat(metrics.joinsAccepted()).isEqualTo(ok);
+        assertThat(metrics.joinsRejected()).isEqualTo(attempts - ok);
+        assertThat(metrics.activeParticipants()).isEqualTo(service.participants(party.partyId()).size());
     }
 }
