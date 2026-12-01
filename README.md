@@ -18,18 +18,31 @@ Requires JDK 17+.
 - [x] Heartbeat drift correction
 - [x] Chat and emoji with a consistent order for everyone
 - [x] Metrics counters
-- [ ] Thread-safe under concurrent access (see concurrency tests)
+- [x] Thread-safe under concurrent access (see concurrency tests)
+
+## Concurrency at a glance
+| Shared state | Mechanism | Proven by |
+|---|---|---|
+| Party + participants | Immutable snapshot replaced via per-party `ConcurrentHashMap.computeIfPresent` | `WatchPartyServiceTest`: device limit under parallel joins; join vs. last leave |
+| Playback anchor | Version compare-and-set inside per-party `computeIfPresent`; repeated play/pause is an idempotent no-op | `PlaybackSyncServiceTest`: one winner per version; gapless versions under toggling |
+| Chat/emoji log | Per-party `ReentrantReadWriteLock`: seq assignment + append in one step; polls share the read lock | `PartyChatServiceTest`: gapless seqs; polling reader never sees gaps |
+| Metrics | `LongAdder` counters, recorded outside any lock | Counter assertions in the concurrency tests |
+
+No global lock: different parties never contend, and heartbeats and chat never wait on membership or playback writes.
 
 ## Project layout
 ```
 src/main/java/
   model/          immutable domain types (records)
   service/        WatchPartyService, PlaybackSyncService, PartyChatService
-  store/          in-memory repositories (content, parties, messages)
+  store/          in-memory repositories (content, parties, playback, messages)
   exception/      domain exceptions
   observability/  metrics counters
   Main.java       demo driver
 src/test/java/
+  model/          PlaybackStateTest (pure anchor math)
+  service/        one test class per service (happy path, validation, edge cases, concurrency)
+  store/          InMemoryPartyStoreTest
   testutil/       ConcurrencyTestUtil (contention tests), MutableClock (time control)
 ```
 
@@ -40,6 +53,7 @@ scales beyond a single process.
 ## Known limitations / next steps
 - In-memory only; no persistence. State is lost on restart.
 - No HTTP/WebSocket layer: clients pull messages and send heartbeats by calling services directly.
+- No event push yet: `PartyEventPublisher` (playback/join/chat events to devices) from DESIGN.md is not implemented.
 - Single process: cross-node fan-out, Redis and Cassandra are described in DESIGN.md, not implemented.
 - Chat keeps only the last N messages per party in memory. A client more than N messages behind silently gets
   only the newest N (no "you missed messages" signal yet).
