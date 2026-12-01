@@ -16,7 +16,7 @@ Requires JDK 17+.
 - [x] Host handoff when the host leaves; party ends when empty
 - [x] Synchronized playback (anchor model): late join, host play/pause/seek, live rules
 - [x] Heartbeat drift correction
-- [ ] Chat and emoji with a consistent order for everyone
+- [x] Chat and emoji with a consistent order for everyone
 - [x] Metrics counters
 - [ ] Thread-safe under concurrent access (see concurrency tests)
 
@@ -41,7 +41,8 @@ scales beyond a single process.
 - In-memory only; no persistence. State is lost on restart.
 - No HTTP/WebSocket layer: clients pull messages and send heartbeats by calling services directly.
 - Single process: cross-node fan-out, Redis and Cassandra are described in DESIGN.md, not implemented.
-- Chat keeps only the last N messages per party in memory.
+- Chat keeps only the last N messages per party in memory. A client more than N messages behind silently gets
+  only the newest N (no "you missed messages" signal yet).
 - Playback commands check "is host?" with a lock-free read of the party, separately from the playback
   compare-and-set. A host handoff racing a command may let the old host land one last command
   (availability over consistency). A fix is to bind host identity into the playback version.
