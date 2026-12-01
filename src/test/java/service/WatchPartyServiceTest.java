@@ -14,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import store.InMemoryContentCatalog;
 import store.InMemoryPartyStore;
+import store.InMemoryPlaybackStateStore;
 import testutil.ConcurrencyTestUtil;
 import testutil.MutableClock;
 
@@ -34,7 +35,8 @@ class WatchPartyServiceTest {
         clock = new MutableClock();
         InMemoryContentCatalog catalog = new InMemoryContentCatalog();
         catalog.add(Content.vod(MOVIE, "A Movie", 7_200_000));
-        service = new DefaultWatchPartyService(catalog, new InMemoryPartyStore(), WatchPartyConfig.defaults(), clock);
+        service = new DefaultWatchPartyService(catalog, new InMemoryPartyStore(), new InMemoryPlaybackStateStore(),
+                WatchPartyConfig.defaults(), clock);
     }
 
     @Test

@@ -5,13 +5,18 @@ import exception.DeviceLimitExceededException;
 import exception.NotAParticipantException;
 import exception.PartyEndedException;
 import exception.PartyNotFoundException;
+import model.Content;
+import model.ContentType;
 import model.CreatedParty;
+import model.JoinResult;
 import model.Participant;
 import model.PartySnapshot;
 import model.PartyStatus;
+import model.PlaybackState;
 import model.WatchParty;
 import store.ContentCatalog;
 import store.PartyStore;
+import store.PlaybackStateStore;
 
 import java.time.Clock;
 import java.util.ArrayList;
@@ -22,23 +27,30 @@ import java.util.UUID;
 public class DefaultWatchPartyService implements WatchPartyService {
     private final ContentCatalog catalog;
     private final PartyStore partyStore;
+    private final PlaybackStateStore playbackStore;
     private final WatchPartyConfig config;
     private final Clock clock;
 
-    public DefaultWatchPartyService(ContentCatalog catalog, PartyStore partyStore, WatchPartyConfig config, Clock clock) {
+    public DefaultWatchPartyService(ContentCatalog catalog, PartyStore partyStore, PlaybackStateStore playbackStore,
+                                    WatchPartyConfig config, Clock clock) {
         this.catalog = Objects.requireNonNull(catalog, "catalog");
         this.partyStore = Objects.requireNonNull(partyStore, "partyStore");
+        this.playbackStore = Objects.requireNonNull(playbackStore, "playbackStore");
         this.config = Objects.requireNonNull(config, "config");
         this.clock = Objects.requireNonNull(clock, "clock");
     }
 
     @Override
     public CreatedParty create(String userId, String contentId) {
-        requireNonBlank(userId, "userId");
-        requireNonBlank(contentId, "contentId");
-        catalog.find(contentId).orElseThrow(() -> new ContentNotFoundException(contentId));
+        Validation.requireNonBlank(userId, "userId");
+        Validation.requireNonBlank(contentId, "contentId");
+        Content content = catalog.find(contentId).orElseThrow(() -> new ContentNotFoundException(contentId));
 
         String partyId = UUID.randomUUID().toString();
+        // Playback first, so anyone who can see the party can also read its playback.
+        playbackStore.create(partyId, content.type() == ContentType.LIVE
+                ? PlaybackState.liveStart(content.liveStartedAt())
+                : PlaybackState.vodStart(content.durationMs(), clock.instant()));
         WatchParty party;
         do {
             // Invite code is independent of the party id, so the shared link never exposes internal ids.
@@ -50,22 +62,22 @@ public class DefaultWatchPartyService implements WatchPartyService {
 
     @Override
     public WatchParty get(String partyId) {
-        requireNonBlank(partyId, "partyId");
+        Validation.requireNonBlank(partyId, "partyId");
         return partyStore.find(partyId)
                 .map(PartySnapshot::party)
                 .orElseThrow(() -> new PartyNotFoundException(partyId));
     }
 
     @Override
-    public WatchParty join(String inviteCode, String userId, String deviceId) {
-        requireNonBlank(inviteCode, "inviteCode");
-        requireNonBlank(userId, "userId");
-        requireNonBlank(deviceId, "deviceId");
+    public JoinResult join(String inviteCode, String userId, String deviceId) {
+        Validation.requireNonBlank(inviteCode, "inviteCode");
+        Validation.requireNonBlank(userId, "userId");
+        Validation.requireNonBlank(deviceId, "deviceId");
         String partyId = partyStore.partyIdForInviteCode(inviteCode)
                 .orElseThrow(() -> new PartyNotFoundException(inviteCode));
 
         // All checks and the write happen inside one atomic per-party update: no check-then-act race.
-        return partyStore.update(partyId, current -> {
+        WatchParty party = partyStore.update(partyId, current -> {
             if (current.party().status() == PartyStatus.ENDED) {
                 throw new PartyEndedException(partyId);
             }
@@ -81,13 +93,17 @@ public class DefaultWatchPartyService implements WatchPartyService {
             updated.add(new Participant(userId, deviceId, clock.instant()));
             return new PartySnapshot(current.party(), updated);
         }).party();
+
+        // Late joiners start at the party's current position.
+        PlaybackState playback = playbackStore.find(partyId).orElseThrow(() -> new PartyNotFoundException(partyId));
+        return new JoinResult(party, playback, playback.positionAt(clock.instant()));
     }
 
     @Override
     public WatchParty leave(String partyId, String userId, String deviceId) {
-        requireNonBlank(partyId, "partyId");
-        requireNonBlank(userId, "userId");
-        requireNonBlank(deviceId, "deviceId");
+        Validation.requireNonBlank(partyId, "partyId");
+        Validation.requireNonBlank(userId, "userId");
+        Validation.requireNonBlank(deviceId, "deviceId");
 
         return partyStore.update(partyId, current -> {
             int index = indexOf(current.participants(), userId, deviceId);
@@ -111,7 +127,7 @@ public class DefaultWatchPartyService implements WatchPartyService {
 
     @Override
     public List<Participant> participants(String partyId) {
-        requireNonBlank(partyId, "partyId");
+        Validation.requireNonBlank(partyId, "partyId");
         return partyStore.find(partyId)
                 .map(PartySnapshot::participants)
                 .orElseThrow(() -> new PartyNotFoundException(partyId));
@@ -131,9 +147,4 @@ public class DefaultWatchPartyService implements WatchPartyService {
         return UUID.randomUUID().toString().replace("-", "").substring(0, 12);
     }
 
-    private static void requireNonBlank(String value, String name) {
-        if (value == null || value.isBlank()) {
-            throw new IllegalArgumentException(name + " must not be blank");
-        }
-    }
 }

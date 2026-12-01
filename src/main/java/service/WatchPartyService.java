@@ -1,6 +1,7 @@
 package service;
 
 import model.CreatedParty;
+import model.JoinResult;
 import model.Participant;
 import model.WatchParty;
 
@@ -15,13 +16,13 @@ public interface WatchPartyService {
 
     /**
      * Adds {@code userId} on {@code deviceId} to the party behind {@code inviteCode}. Re-joining from a device
-     * already in the party is a no-op.
+     * already in the party is a no-op. The result carries the playback position the device should start at.
      *
      * @throws exception.PartyNotFoundException if the invite code is unknown
      * @throws exception.PartyEndedException if the party has ended
      * @throws exception.DeviceLimitExceededException if the user is already on the maximum number of devices
      */
-    WatchParty join(String inviteCode, String userId, String deviceId);
+    JoinResult join(String inviteCode, String userId, String deviceId);
 
     /**
      * Removes one device of a user. If that was the host's last device, host passes to the earliest-joined

@@ -14,7 +14,7 @@ Requires JDK 17+.
 - [x] Create a party and get an invite link
 - [x] Join / leave, including multiple devices per user up to a limit
 - [x] Host handoff when the host leaves; party ends when empty
-- [ ] Synchronized playback (anchor model): late join, host play/pause/seek, live rules
+- [x] Synchronized playback (anchor model): late join, host play/pause/seek, live rules
 - [ ] Heartbeat drift correction
 - [ ] Chat and emoji with a consistent order for everyone
 - [ ] Metrics counters
@@ -42,3 +42,6 @@ scales beyond a single process.
 - No HTTP/WebSocket layer: clients pull messages and send heartbeats by calling services directly.
 - Single process: cross-node fan-out, Redis and Cassandra are described in DESIGN.md, not implemented.
 - Chat keeps only the last N messages per party in memory.
+- Playback commands check "is host?" with a lock-free read of the party, separately from the playback
+  compare-and-set. A host handoff racing a command may let the old host land one last command
+  (availability over consistency). A fix is to bind host identity into the playback version.
