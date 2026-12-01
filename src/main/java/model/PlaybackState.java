@@ -7,7 +7,8 @@ import java.util.Objects;
 /**
  * Anchor model of a party's playback. The server stores only this fact and computes the position on demand:
  * <pre>position(now) = PLAYING ? positionAtAnchorMs + (now - anchorTime) : positionAtAnchorMs</pre>
- * clamped to [0, durationMs]. Every transition returns a new state with {@code version + 1}.
+ * clamped to [0, durationMs]. Every real transition returns a new state with {@code version + 1}; a command that
+ * is already satisfied (PLAY while playing, PAUSE while paused) returns {@code this} unchanged.
  */
 public record PlaybackState(PlaybackStatus status, long positionAtAnchorMs, Instant anchorTime, long version,
                             long durationMs) {
@@ -43,10 +44,16 @@ public record PlaybackState(PlaybackStatus status, long positionAtAnchorMs, Inst
     }
 
     public PlaybackState play(Instant now) {
+        if (status == PlaybackStatus.PLAYING) {
+            return this;
+        }
         return new PlaybackState(PlaybackStatus.PLAYING, positionAt(now), now, version + 1, durationMs);
     }
 
     public PlaybackState pause(Instant now) {
+        if (status == PlaybackStatus.PAUSED) {
+            return this;
+        }
         return new PlaybackState(PlaybackStatus.PAUSED, positionAt(now), now, version + 1, durationMs);
     }
 

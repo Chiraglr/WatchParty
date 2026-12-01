@@ -19,7 +19,12 @@ import testutil.ConcurrencyTestUtil;
 import testutil.MutableClock;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.LongStream;
 
 import static model.PlaybackCommand.PAUSE;
 import static model.PlaybackCommand.PLAY;
@@ -127,6 +132,31 @@ class PlaybackSyncServiceTest {
     }
 
     @Test
+    void repeatedPlayOrPauseIsNoOpAndKeepsVersion() {
+        WatchParty party = vodParty();
+        String id = party.partyId();
+
+        assertThat(playback.control(id, "host", PAUSE, null, 0).version()).isZero();
+        PlaybackState playing = playback.control(id, "host", PLAY, null, 0);
+        clock.advance(Duration.ofSeconds(3));
+
+        assertThat(playback.control(id, "host", PLAY, null, playing.version())).isEqualTo(playing);
+        assertThat(playback.current(id).version()).isEqualTo(1);
+    }
+
+    @Test
+    void retriedCommandWithStaleVersionSucceedsWhenAlreadySatisfied() {
+        WatchParty party = vodParty();
+        playback.control(party.partyId(), "host", PLAY, null, 0);
+
+        // Client retries PLAY with the version it originally saw: already playing, so it is an idempotent no-op.
+        PlaybackState retried = playback.control(party.partyId(), "host", PLAY, null, 0);
+
+        assertThat(retried.status()).isEqualTo(PlaybackStatus.PLAYING);
+        assertThat(retried.version()).isEqualTo(1);
+    }
+
+    @Test
     void rejectsCommandBasedOnStaleVersion() {
         WatchParty party = vodParty();
         playback.control(party.partyId(), "host", PLAY, null, 0);
@@ -181,27 +211,34 @@ class PlaybackSyncServiceTest {
     }
 
     @Test
-    void versionIncreasesByOnePerSuccessfulCommandUnderContention() throws Exception {
+    void togglingUnderContentionYieldsOneStatePerVersionWithNoGaps() throws Exception {
         WatchParty party = vodParty();
         int threads = 8;
         int attemptsPerThread = 200;
 
-        List<Integer> successes = ConcurrencyTestUtil.runConcurrently(threads, i -> {
-            int ok = 0;
+        // Each thread behaves like a host client: read the state, toggle it, send the version it read.
+        List<List<PlaybackState>> results = ConcurrencyTestUtil.runConcurrently(threads, i -> {
+            List<PlaybackState> returned = new ArrayList<>();
             for (int a = 0; a < attemptsPerThread; a++) {
-                long seen = playback.current(party.partyId()).version();
+                PlaybackState seen = playback.current(party.partyId());
+                var command = seen.status() == PlaybackStatus.PLAYING ? PAUSE : PLAY;
                 try {
-                    playback.control(party.partyId(), "host", a % 2 == 0 ? PLAY : PAUSE, null, seen);
-                    ok++;
+                    returned.add(playback.control(party.partyId(), "host", command, null, seen.version()));
                 } catch (StalePlaybackVersionException e) {
                     // lost the race for this version; retry with a fresh read
                 }
             }
-            return ok;
+            return returned;
         });
 
-        long total = successes.stream().mapToLong(Integer::longValue).sum();
-        assertThat(total).isPositive();
-        assertThat(playback.current(party.partyId()).version()).isEqualTo(total);
+        // A no-op returns an existing state, so the same version may be returned more than once, but a version
+        // must never map to two different states (that would be two winners), and versions must be gapless.
+        Map<Long, Set<PlaybackState>> byVersion = results.stream().flatMap(List::stream)
+                .collect(Collectors.groupingBy(PlaybackState::version, Collectors.toSet()));
+        long finalVersion = playback.current(party.partyId()).version();
+        assertThat(finalVersion).isPositive();
+        assertThat(byVersion.values()).allSatisfy(states -> assertThat(states).hasSize(1));
+        assertThat(byVersion.keySet())
+                .containsExactlyInAnyOrderElementsOf(LongStream.rangeClosed(1, finalVersion).boxed().toList());
     }
 }

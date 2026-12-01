@@ -38,6 +38,15 @@ class PlaybackStateTest {
     }
 
     @Test
+    void playWhilePlayingAndPauseWhilePausedAreNoOps() {
+        PlaybackState paused = PlaybackState.vodStart(DURATION, T0);
+        PlaybackState playing = paused.play(T0);
+
+        assertThat(paused.pause(T0.plusSeconds(5))).isSameAs(paused);
+        assertThat(playing.play(T0.plusSeconds(5))).isSameAs(playing);
+    }
+
+    @Test
     void seekKeepsStatusAndReanchors() {
         PlaybackState playing = PlaybackState.vodStart(DURATION, T0).play(T0).seek(40_000, T0.plusSeconds(5));
         PlaybackState paused = PlaybackState.vodStart(DURATION, T0).seek(40_000, T0);
